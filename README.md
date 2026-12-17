@@ -47,6 +47,11 @@ user) before anything else is reachable. The dashboard then shows a **Getting st
 checklist: add the UPS (**Add UPS → Scan USB → Use this**), create scripts, build a power
 plan, rehearse it.
 
+**Monitor** (sidebar) shows every UPS on one screen: charge, runtime, load, voltages,
+1-hour charge and load trends, and power plan status, as tiles or a table. Readings that
+stop updating are flagged. **Full screen** hides the sidebar for a wall display (Esc
+leaves it); the browser tab title also shows when a UPS is on battery.
+
 ### Updating
 
 ```sh

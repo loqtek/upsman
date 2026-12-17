@@ -7,6 +7,7 @@ import ChangePassword from './pages/ChangePassword';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Logs from './pages/Logs';
+import Monitor from './pages/Monitor';
 import Plans from './pages/Plans';
 import ScriptEditor from './pages/ScriptEditor';
 import Scripts from './pages/Scripts';
@@ -48,6 +49,7 @@ export default function App() {
           <Route path="/ups/new" element={<UpsForm />} />
           <Route path="/ups/:id" element={<UpsDetail />} />
           <Route path="/ups/:id/edit" element={<UpsForm />} />
+          <Route path="/monitor" element={<Monitor />} />
           <Route path="/plans" element={<Plans />} />
           <Route path="/plans/:upsId" element={<Plans />} />
           <Route path="/scripts" element={<Scripts />} />

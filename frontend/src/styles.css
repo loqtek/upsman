@@ -1330,3 +1330,189 @@ input.inline-num {
     left: 18px;
   }
 }
+/* ---------- Monitor page ---------- */
+.page.monitor {
+  max-width: none;
+}
+.mon-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.mon-clock {
+  font-variant-numeric: tabular-nums;
+}
+.outage-banner {
+  border-color: color-mix(in srgb, var(--warn) 60%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  font-size: 14px;
+}
+.mon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 14px;
+}
+.mon-tile {
+  gap: 12px;
+  border-top-width: 3px;
+}
+/* Status colour as a top edge; the badge carries the text label */
+.mon-tile.state-border-online {
+  border-top-color: var(--good);
+}
+.mon-tile.state-border-on_battery {
+  border-top-color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  border-top-color: var(--warn);
+}
+.mon-tile.state-border-low_battery,
+.mon-tile.state-border-offline {
+  border-top-color: var(--bad);
+}
+.mon-tile.state-border-low_battery {
+  border-color: color-mix(in srgb, var(--bad) 60%, transparent);
+  border-top-color: var(--bad);
+}
+.mon-tile.stale .mon-main,
+.mon-tile.stale .mon-metrics {
+  opacity: 0.55;
+}
+.mon-name {
+  font-weight: 650;
+  font-size: 16px;
+  display: block;
+}
+.mon-name:hover {
+  color: var(--accent);
+}
+.mon-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex: none;
+}
+.mon-main {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mon-big {
+  font-size: 34px;
+  font-weight: 650;
+  line-height: 1.1;
+}
+.mon-big .unit {
+  font-size: 16px;
+  color: var(--text-2);
+  margin-left: 2px;
+}
+.mon-big.bad {
+  color: var(--bad-text);
+}
+.mon-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.mon-metrics dt {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.mon-metrics dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mon-sparks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.spark-empty {
+  display: flex;
+  align-items: center;
+}
+.mon-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.mon-table-wrap {
+  padding: 0;
+  overflow-x: auto;
+}
+.mon-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.mon-table th,
+.mon-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.mon-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.mon-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.mon-table td.bad {
+  color: var(--bad-text);
+  font-weight: 600;
+}
+.mon-table tr:last-child td {
+  border-bottom: 0;
+}
+.mon-table a:hover {
+  color: var(--accent);
+}
+.mon-table tr.state-row-on_battery td:first-child {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.mon-table tr.state-row-low_battery td:first-child,
+.mon-table tr.state-row-offline td:first-child {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+
+/* Full screen (wall display): no sidebar, a bit larger */
+body.kiosk .sidebar {
+  display: none;
+}
+body.kiosk .shell {
+  grid-template-columns: 1fr;
+}
+body.kiosk .page.monitor {
+  padding: 20px 24px;
+}
+body.kiosk .mon-big {
+  font-size: 40px;
+}
+
+@media (max-width: 800px) {
+  .mon-grid {
+    grid-template-columns: 1fr;
+  }
+}

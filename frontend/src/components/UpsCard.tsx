@@ -30,7 +30,9 @@ export default function UpsCard({ ups }: { ups: UpsLive }) {
           {plan.running
             ? `Running stage: ${plan.running}`
             : plan.phase === 'outage'
-              ? `Power plan: ${plan.firedShutdown.length} shutdown stage(s) ran`
+              ? plan.firedShutdown.length
+                ? `Outage: ${plan.firedShutdown.length} shutdown stage(s) ran`
+                : 'Outage: no shutdown stage has run yet'
               : `Power back: waiting for restore stages (${plan.firedRestore.length} ran)`}
         </div>
       )}

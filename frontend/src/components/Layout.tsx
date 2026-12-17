@@ -71,6 +71,7 @@ export default function Layout({ user, onLogout, children }: { user: User; onLog
           <NavLink to="/ups/new" className="nav-sub nav-add" end>
             + Add UPS
           </NavLink>
+          <NavLink to="/monitor">Monitor</NavLink>
           <NavLink to="/plans">Power plans</NavLink>
           <NavLink to="/scripts">Scripts</NavLink>
           <NavLink to="/logs">Live log</NavLink>

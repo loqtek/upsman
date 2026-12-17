@@ -1,0 +1,31 @@
+services:
+  upsman:
+    # Prebuilt by GitHub Actions for amd64 and arm64 (private package: run
+    # `docker login ghcr.io` once). `docker compose up -d --build` builds locally instead.
+    image: ghcr.io/loqtek/upsman:latest
+    build: .
+    container_name: upsman
+    restart: unless-stopped
+    # Host networking: needed for Wake-on-LAN broadcasts, and so scripts can
+    # reach the host itself at 127.0.0.1 (to shut it down last).
+    # The web UI listens on UPSMAN_PORT on the host.
+    network_mode: host
+    environment:
+      UPSMAN_PORT: "8484"
+      # NUT's internal server, bound to 127.0.0.1 only. Not the standard 3493
+      # so it never clashes with a NUT install on the host.
+      UPSMAN_NUT_PORT: "13493"
+      # Set to your timezone, e.g. America/New_York
+      TZ: "UTC"
+    volumes:
+      - ./data:/data
+      # USB passthrough: run ./scripts/find-ups.sh on the host to confirm your
+      # UPS is visible. The whole USB bus is mounted so the UPS keeps working
+      # after a replug or reboot (its /dev/bus/usb/BBB/DDD path changes).
+      - /dev/bus/usb:/dev/bus/usb
+    device_cgroup_rules:
+      # 189 = USB device character major number
+      - "c 189:* rmw"
+    # If USB access still fails on your host, comment out the two blocks above
+    # and use this instead (less isolated):
+    # privileged: true

@@ -121,6 +121,13 @@ The container uses `network_mode: host` so that Wake-on-LAN broadcasts reach you
 Each UPS has a **power plan** (sidebar → Power plans) made of stages, and each stage runs one
 or more **scripts** (sidebar → Scripts).
 
+The plan is shown as two timelines: **When the power goes off** (from the power cut, through
+each shutdown stage, to the battery running empty) and **When the power comes back**. Each
+stage lists the scripts it runs and an estimated time, worked out from the UPS's current load
+and runtime (for example "≈ 21m" after the power cut). A stage expected to fire after the
+battery runs out is flagged. During an outage the timeline marks what has run, where things
+are now, and what is next. The Scripts page groups scripts the same way.
+
 **Shutdown stages** run while the UPS is on battery. A stage fires as soon as *any* of its
 triggers is met, whichever comes first:
 
@@ -145,6 +152,8 @@ Rules:
 
 - Each stage fires **at most once per outage**. Stages of one UPS run one at a time, in the
   order they fired; the scripts inside a stage run in order (or all at once if *parallel*).
+  If several stages come due in the same reading (a sudden drop, or upsman restarting
+  mid-outage), they run in timeline order, so VMs stop before their host is shut down.
 - If power returns mid-outage, the remaining shutdown stages are skipped and the restore
   stages take over. If power fails again before any restore stage ran, it is the same
   outage (nothing re-runs); after a restore stage ran, it counts as a new outage.

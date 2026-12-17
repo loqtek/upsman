@@ -4,6 +4,7 @@ import type { AppLog } from '../log.js';
 import type { SettingsStore } from '../settings.js';
 import type { UpsMonitor } from '../ups/monitor.js';
 import type { UpsLive } from '../ups/types.js';
+import { fullRuntimeSec, lowBatteryCharge, shutdownEta } from './estimate.js';
 import type { ScriptRunner } from './runner.js';
 import type { Run, ScriptRow, StageRow } from './types.js';
 
@@ -120,13 +121,24 @@ export class PlanEngine {
           log.warn('plan', `${u.displayName}: power lost again before restore; continuing the same outage`, u.id);
         }
       }
+      const due: { st: StageRow; reason: string }[] = [];
       for (const st of shutdown) {
         if (s.firedShutdown.includes(st.id)) continue;
         const reason = shutdownReason(st, u, s.outageStart ?? now, now);
-        if (reason) {
-          s.firedShutdown.push(st.id);
-          this.fire(u, st, `Shutdown stage "${st.name}" triggered: ${reason}`);
-        }
+        if (reason) due.push({ st, reason });
+      }
+      // Several stages can come due in one reading (a sudden drop, or upsman
+      // restarting mid-outage). Run them in timeline order, i.e. the order they
+      // would have fired from a full battery, so e.g. VMs stop before their host.
+      if (due.length > 1) {
+        const rFull = fullRuntimeSec(u);
+        const low = lowBatteryCharge(u);
+        const key = (st: StageRow) => shutdownEta(st, rFull, 100, low) ?? Number.POSITIVE_INFINITY;
+        due.sort((a, b) => key(a.st) - key(b.st) || a.st.position - b.st.position);
+      }
+      for (const { st, reason } of due) {
+        s.firedShutdown.push(st.id);
+        this.fire(u, st, `Shutdown stage "${st.name}" triggered: ${reason}`);
       }
     } else if (u.state === 'online') {
       if (s.phase === 'outage') {

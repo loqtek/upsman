@@ -78,7 +78,7 @@ export default function GettingStarted() {
         {steps.map((s, i) => (
           <li key={s.title} className={s.done ? 'done' : i === next ? 'next' : ''}>
             <span className="step-mark" aria-hidden>
-              {s.done ? '✓' : i + 1}
+              {s.done ? '' : i + 1}
             </span>
             <div className="step-text">
               <strong>{s.title}</strong>

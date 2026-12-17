@@ -55,7 +55,7 @@ export default function Layout({ user, onLogout, children }: { user: User; onLog
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((o) => !o)}
           >
-            {menuOpen ? '✕' : '☰'}
+            {menuOpen ? 'Close' : 'Menu'}
           </button>
         </div>
         <nav>

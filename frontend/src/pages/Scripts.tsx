@@ -5,7 +5,7 @@ import { useConfirm, useToast } from '../components/Feedback';
 import RunList, { RunBadge } from '../components/Runs';
 import { fmtAgo } from '../format';
 import { useUpsList } from '../live';
-import type { Script } from '../types';
+import type { Script, StageKind } from '../types';
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
@@ -134,6 +134,31 @@ function SshKeyCard() {
   );
 }
 
+/** Scripts grouped by when they run; a script used in both kinds of stage appears in both groups. */
+const GROUPS: { key: string; title: string; hint: string; kind: StageKind | null; match: (s: Script) => boolean }[] = [
+  {
+    key: 'off',
+    title: 'When the power goes off',
+    hint: 'Run by shutdown stages while the UPS is on battery.',
+    kind: 'shutdown',
+    match: (s) => s.usedIn.some((u) => u.kind === 'shutdown'),
+  },
+  {
+    key: 'on',
+    title: 'When the power comes back',
+    hint: 'Run by restore stages after mains power returns.',
+    kind: 'restore',
+    match: (s) => s.usedIn.some((u) => u.kind === 'restore'),
+  },
+  {
+    key: 'unused',
+    title: 'Not used in a power plan yet',
+    hint: 'These only run when you test them.',
+    kind: null,
+    match: (s) => s.usedIn.length === 0,
+  },
+];
+
 export default function Scripts() {
   const [scripts, setScripts] = useState<Script[] | null>(null);
   const [error, setError] = useState('');
@@ -162,6 +187,10 @@ export default function Scripts() {
 
       <section className="card">
         <h2>Your scripts</h2>
+        <p className="muted small">
+          Grouped by when they run. Which scripts run, and in what order, is set on the{' '}
+          <Link to="/plans">Power plans</Link> timeline.
+        </p>
         {scripts && scripts.length === 0 && (
           <div className="empty-inline">
             <p className="muted">No scripts yet. Start from a template: SSH shutdown, Proxmox, Wake-on-LAN, and more.</p>
@@ -170,33 +199,46 @@ export default function Scripts() {
             </Link>
           </div>
         )}
-        {scripts && scripts.length > 0 && (
-          <div className="script-list">
-            {scripts.map((s) => (
-              <Link key={s.id} to={`/scripts/${s.id}`} className="script-row">
-                <div className="truncate">
-                  <strong>{s.name}</strong>
-                  <div className="muted small truncate">{s.description || 'No description'}</div>
+        {scripts &&
+          scripts.length > 0 &&
+          GROUPS.map((g) => {
+            const list = scripts.filter((s) => g.match(s));
+            if (!list.length) return null;
+            return (
+              <div key={g.key} className="script-group">
+                <h3>{g.title}</h3>
+                <span className="hint">{g.hint}</span>
+                <div className="script-list">
+                  {list.map((s) => {
+                    const uses = g.kind ? s.usedIn.filter((u) => u.kind === g.kind) : [];
+                    return (
+                      <Link key={s.id} to={`/scripts/${s.id}`} className="script-row">
+                        <div className="truncate">
+                          <strong>{s.name}</strong>
+                          <div className="muted small truncate">{s.description || 'No description'}</div>
+                        </div>
+                        <div className="muted small truncate">
+                          {uses.length
+                            ? uses.map((u) => `${upsNames.get(u.upsId) ?? 'UPS'}: ${u.name}`).join(', ')
+                            : 'Add it to a stage under Power plans'}
+                        </div>
+                        <div className="row gap small">
+                          {s.lastRun ? (
+                            <>
+                              <RunBadge status={s.lastRun.status} />
+                              <span className="muted">{fmtAgo(s.lastRun.startedAt)}</span>
+                            </>
+                          ) : (
+                            <span className="muted">Never run</span>
+                          )}
+                        </div>
+                      </Link>
+                    );
+                  })}
                 </div>
-                <div className="muted small truncate">
-                  {s.usedIn.length
-                    ? `Used in ${s.usedIn.map((u) => `${upsNames.get(u.upsId) ?? 'UPS'}: ${u.name}`).join(', ')}`
-                    : 'Not used in any stage'}
-                </div>
-                <div className="row gap small">
-                  {s.lastRun ? (
-                    <>
-                      <RunBadge status={s.lastRun.status} />
-                      <span className="muted">{fmtAgo(s.lastRun.startedAt)}</span>
-                    </>
-                  ) : (
-                    <span className="muted">Never run</span>
-                  )}
-                </div>
-              </Link>
-            ))}
-          </div>
-        )}
+              </div>
+            );
+          })}
         {!scripts && !error && <div className="muted">Loading…</div>}
       </section>
 

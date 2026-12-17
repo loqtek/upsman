@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { useConfirm, useToast } from '../components/Feedback';
 import RunList from '../components/Runs';
 import StageForm, { DEFAULT_STAGE } from '../components/StageForm';
 import { StateBadge } from '../components/StateBadge';
-import { fmtDuration, fmtRuntime } from '../format';
+import { fmtDuration, fmtNum, fmtRuntime } from '../format';
 import { useLive, useUpsList } from '../live';
-import type { PlanStatus, Script, Stage, StageInput, StageKind } from '../types';
+import { fullRuntimeSec, lowBatteryCharge, stageEta, type TimelineContext } from '../planEstimate';
+import type { PlanStatus, Script, Stage, StageInput, StageKind, UpsLive } from '../types';
 
 /** A sensible starting point for a homelab: thresholds are deliberately conservative. */
 const TYPICAL_PLAN: StageInput[] = [
@@ -45,51 +46,103 @@ export function triggerText(s: Stage): string {
     if (s.runtimeBelowSec !== null) parts.push(`runtime ≤ ${fmtRuntime(s.runtimeBelowSec)}`);
     if (s.onBatterySec !== null) parts.push(`${fmtDuration(s.onBatterySec * 1000)} on battery`);
     if (s.onLowBattery) parts.push('UPS low-battery signal');
-    return parts.join(' or ');
+    return 'Runs at ' + parts.join(' or ') + ', whichever comes first';
   }
-  const parts = [s.delaySec ? `power back for ${fmtDuration(s.delaySec * 1000)}` : 'as soon as power is back'];
-  if (s.chargeAbove !== null) parts.push(`charge ≥ ${s.chargeAbove}%`);
-  return parts.join(' and ') + (s.onlyIfShutdown ? ' (only after a shutdown stage ran)' : '');
+  const parts = [s.delaySec ? `power has been back for ${fmtDuration(s.delaySec * 1000)}` : 'as soon as power is back'];
+  if (s.chargeAbove !== null) parts.push(`the battery is back to ${s.chargeAbove}%`);
+  return 'Runs when ' + parts.join(' and ');
 }
 
-function PlanBanner({ status, stages, onReset }: { status: PlanStatus | undefined; stages: Stage[]; onReset: () => void }) {
-  const [, tick] = useState(0);
+const approx = (sec: number) => (sec < 60 ? '< 1 min' : `≈ ${fmtDuration(sec * 1000)}`);
+
+function useTick() {
+  const [, set] = useState(0);
   useEffect(() => {
-    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    const t = window.setInterval(() => set((n) => n + 1), 1000);
     return () => window.clearInterval(t);
   }, []);
-  if (!status || status.phase === 'idle') {
-    return (
-      <div className="plan-banner idle">
-        <strong>Standing by.</strong> <span className="muted">Stages run automatically when this UPS goes on battery.</span>
-      </div>
-    );
-  }
-  const shutdownCount = stages.filter((s) => s.kind === 'shutdown' && s.enabled).length;
+}
+
+/** One row of a timeline: time label on the left, marker on the rail, content on the right. */
+function TimelineRow({
+  time,
+  variant,
+  children,
+}: {
+  time: ReactNode;
+  variant: 'event' | 'step' | 'step-done' | 'step-next' | 'step-off' | 'now' | 'end' | 'form';
+  children: ReactNode;
+}) {
   return (
-    <div className={`plan-banner ${status.phase}`}>
-      <div>
-        {status.phase === 'outage' ? (
-          <>
-            <strong>Outage in progress</strong> for {fmtDuration(Date.now() - (status.outageStart ?? Date.now()))}.{' '}
-            {status.firedShutdown.length} of {shutdownCount} shutdown stage(s) ran.
-          </>
-        ) : (
-          <>
-            <strong>Power is back</strong> for {fmtDuration(Date.now() - (status.powerBackAt ?? Date.now()))}. Waiting for
-            restore stages ({status.firedRestore.length} ran).
-          </>
-        )}
-        {status.running && <div className="small">Running now: {status.running}</div>}
+    <li className={`tl-row tl-${variant}`}>
+      <div className="tl-time">{time}</div>
+      <div className="tl-rail" aria-hidden>
+        <span className="tl-marker" />
       </div>
-      <button className="btn small" onClick={onReset} title="Forget this outage, e.g. if a restore condition will never be met">
-        Reset
-      </button>
+      <div className="tl-content">{children}</div>
+    </li>
+  );
+}
+
+interface StageCardProps {
+  s: Stage;
+  scriptName: Map<number, string>;
+  ran: boolean;
+  warning?: string | null;
+  disabledActions: boolean;
+  onEdit: () => void;
+  onToggle: () => void;
+  onRun: () => void;
+  onDelete: () => void;
+}
+
+function StageCard({ s, scriptName, ran, warning, disabledActions, onEdit, onToggle, onRun, onDelete }: StageCardProps) {
+  return (
+    <div className={`card stage-card ${s.enabled ? '' : 'disabled'} ${ran ? 'fired' : ''}`}>
+      <div className="row between wrap gap">
+        <div className="row gap wrap">
+          <strong>{s.name}</strong>
+          {!s.enabled && <span className="tag">Disabled</span>}
+          {ran && <span className="tag tag-fired">Ran this outage</span>}
+          {s.parallel && s.scriptIds.length > 1 && <span className="tag">Scripts run at the same time</span>}
+          {s.kind === 'restore' && s.onlyIfShutdown && <span className="tag">Only after a shutdown stage ran</span>}
+        </div>
+        {!disabledActions && (
+          <div className="stage-actions">
+            <button className="btn ghost small" onClick={onToggle}>
+              {s.enabled ? 'Disable' : 'Enable'}
+            </button>
+            <button className="btn ghost small" onClick={onRun} disabled={!s.scriptIds.length}>
+              Run now
+            </button>
+            <button className="btn small" onClick={onEdit}>
+              Edit
+            </button>
+            <button className="btn ghost small danger" onClick={onDelete}>
+              Delete
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="muted small">{triggerText(s)}</div>
+      {s.scriptIds.length === 0 ? (
+        <div className="text-warn small">No scripts yet: this stage does nothing. Use Edit to add some.</div>
+      ) : (
+        <ol className="tl-scripts">
+          {s.scriptIds.map((id) => (
+            <li key={id}>
+              <Link to={`/scripts/${id}`}>{scriptName.get(id) ?? `Script ${id}`}</Link>
+            </li>
+          ))}
+        </ol>
+      )}
+      {warning && <div className="text-warn small">{warning}</div>}
     </div>
   );
 }
 
 export default function Plans() {
+  useTick();
   const params = useParams();
   const navigate = useNavigate();
   const upsList = useUpsList();
@@ -207,109 +260,36 @@ export default function Plans() {
 
   const toggle = (s: Stage) => act(() => api(`/api/stages/${s.id}`, { method: 'PUT', body: { ...s, enabled: !s.enabled } }));
 
-  const section = (kind: StageKind) => {
-    const list = stages.filter((s) => s.kind === kind);
-    const fired = kind === 'shutdown' ? status?.firedShutdown : status?.firedRestore;
-    return (
-      <section className="plan-section">
-        <div className="row between">
-          <div>
-            <h2>{kind === 'shutdown' ? 'When power is lost' : 'When power comes back'}</h2>
-            <p className="muted small">
-              {kind === 'shutdown'
-                ? 'Each stage runs once per outage, as soon as its trigger is met. If power returns first, later stages are skipped.'
-                : 'Bring machines back after the outage. Remaining shutdown stages are cancelled when power returns.'}
-            </p>
-          </div>
-          {!editing && (
-            <button className="btn" onClick={() => setEditing({ id: null, kind })}>
-              Add {kind} stage
-            </button>
-          )}
-        </div>
-
-        {editing && editing.kind === kind && editing.id === null && (
-          <StageForm
-            initial={{ ...DEFAULT_STAGE[kind] }}
-            scripts={scripts}
-            busy={busy}
-            error={formError}
-            onSave={save}
-            onCancel={() => setEditing(null)}
-          />
-        )}
-
-        {list.length === 0 && !(editing?.kind === kind && editing.id === null) && (
-          <div className="muted small stage-empty">No {kind} stages.</div>
-        )}
-
-        <ol className="stage-list">
-          {list.map((s, i) =>
-            editing?.id === s.id ? (
-              <li key={s.id}>
-                <StageForm initial={s} scripts={scripts} busy={busy} error={formError} onSave={save} onCancel={() => setEditing(null)} />
-              </li>
-            ) : (
-              <li key={s.id} className={`card stage ${s.enabled ? '' : 'disabled'} ${fired?.includes(s.id) ? 'fired' : ''}`}>
-                <div className="stage-num">{i + 1}</div>
-                <div className="stage-body">
-                  <div className="row gap wrap">
-                    <strong>{s.name}</strong>
-                    {!s.enabled && <span className="tag">Disabled</span>}
-                    {fired?.includes(s.id) && <span className="tag tag-fired">Ran this outage</span>}
-                    {s.parallel && s.scriptIds.length > 1 && <span className="tag">Parallel</span>}
-                  </div>
-                  <div className="muted small">{triggerText(s)}</div>
-                  <div className="chips">
-                    {s.scriptIds.length === 0 && <span className="text-warn small">No scripts: this stage does nothing</span>}
-                    {s.scriptIds.map((id) => (
-                      <Link key={id} to={`/scripts/${id}`} className="chip">
-                        {scriptName.get(id) ?? `Script ${id}`}
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-                {!editing && (
-                  <div className="stage-actions">
-                    <button className="btn ghost small" onClick={() => act(() => api(`/api/stages/${s.id}/move`, { body: { direction: 'up' } }))} disabled={i === 0} aria-label="Move up">
-                      ↑
-                    </button>
-                    <button
-                      className="btn ghost small"
-                      onClick={() => act(() => api(`/api/stages/${s.id}/move`, { body: { direction: 'down' } }))}
-                      disabled={i === list.length - 1}
-                      aria-label="Move down"
-                    >
-                      ↓
-                    </button>
-                    <button className="btn ghost small" onClick={() => toggle(s)}>
-                      {s.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button className="btn ghost small" onClick={() => runNow(s)} disabled={!s.scriptIds.length}>
-                      Run now
-                    </button>
-                    <button className="btn small" onClick={() => setEditing({ id: s.id, kind })}>
-                      Edit
-                    </button>
-                    <button className="btn ghost small danger" onClick={() => remove(s)}>
-                      Delete
-                    </button>
-                  </div>
-                )}
-              </li>
-            ),
-          )}
-        </ol>
-      </section>
+  const card = (s: Stage, ran: boolean, warning?: string | null) =>
+    editing?.id === s.id ? (
+      <StageForm initial={s} scripts={scripts} busy={busy} error={formError} onSave={save} onCancel={() => setEditing(null)} />
+    ) : (
+      <StageCard
+        s={s}
+        scriptName={scriptName}
+        ran={ran}
+        warning={warning}
+        disabledActions={!!editing}
+        onEdit={() => setEditing({ id: s.id, kind: s.kind })}
+        onToggle={() => toggle(s)}
+        onRun={() => runNow(s)}
+        onDelete={() => remove(s)}
+      />
     );
-  };
+
+  const addRow = (kind: StageKind) =>
+    editing?.id === null && editing.kind === kind ? (
+      <TimelineRow time="New" variant="form">
+        <StageForm initial={{ ...DEFAULT_STAGE[kind] }} scripts={scripts} busy={busy} error={formError} onSave={save} onCancel={() => setEditing(null)} />
+      </TimelineRow>
+    ) : null;
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1>Power plans</h1>
-          <p className="muted small">What to shut down as the battery drains, and what to bring back afterwards.</p>
+          <p className="muted small">What runs while the battery drains, and what runs when the power comes back.</p>
         </div>
         <Link to="/scripts" className="btn ghost">
           Manage scripts
@@ -331,28 +311,31 @@ export default function Plans() {
           <div className="row gap wrap">
             <StateBadge state={ups.state} />
             <span className="muted small">
-              Charge {ups.charge ?? '—'}% · runtime {fmtRuntime(ups.runtime)}
+              Charge {fmtNum(ups.charge, '%')} · runtime {fmtRuntime(ups.runtime)} · load {fmtNum(ups.load, '%')}
             </span>
             {ups.driver === 'simulated' && (
               <Link to={`/ups/${ups.id}`} className="small link">
-                Simulated UPS: test this plan with “Cut power”
+                Simulated UPS: test this plan with Cut power
               </Link>
+            )}
+            {status && status.phase !== 'idle' && (
+              <button
+                className="btn small"
+                onClick={async () => {
+                  const yes = await confirm({
+                    title: 'Reset the power plan?',
+                    message:
+                      'upsman forgets the current outage: stages that already ran can run again, and pending restore stages are dropped.',
+                    confirmLabel: 'Reset',
+                  });
+                  if (yes) await act(() => api(`/api/ups/${upsId}/plan/reset`, { method: 'POST' }), 'Power plan reset');
+                }}
+              >
+                Reset plan
+              </button>
             )}
           </div>
 
-          <PlanBanner
-            status={status}
-            stages={stages}
-            onReset={async () => {
-              const yes = await confirm({
-                title: 'Reset the power plan?',
-                message:
-                  'upsman forgets the current outage: stages that already ran can run again, and pending restore stages are dropped.',
-                confirmLabel: 'Reset',
-              });
-              if (yes) await act(() => api(`/api/ups/${upsId}/plan/reset`, { method: 'POST' }), 'Power plan reset');
-            }}
-          />
           {error && <div className="alert error">{error}</div>}
           {scripts.length === 0 && (
             <div className="alert warn">
@@ -383,8 +366,25 @@ export default function Plans() {
             </section>
           )}
 
-          {section('shutdown')}
-          {section('restore')}
+          <div className="plan-columns">
+            <PowerOffTimeline
+              ups={ups}
+              stages={stages.filter((s) => s.kind === 'shutdown')}
+              status={status}
+              card={card}
+              addRow={addRow('shutdown')}
+              canAdd={!editing}
+              onAdd={() => setEditing({ id: null, kind: 'shutdown' })}
+            />
+            <PowerBackTimeline
+              stages={stages.filter((s) => s.kind === 'restore')}
+              status={status}
+              card={card}
+              addRow={addRow('restore')}
+              canAdd={!editing}
+              onAdd={() => setEditing({ id: null, kind: 'restore' })}
+            />
+          </div>
 
           <section className="card">
             <h2>Recent runs for this UPS</h2>
@@ -393,5 +393,183 @@ export default function Plans() {
         </>
       )}
     </div>
+  );
+}
+
+interface TimelineProps {
+  stages: Stage[];
+  status: PlanStatus | undefined;
+  card: (s: Stage, ran: boolean, warning?: string | null) => ReactNode;
+  addRow: ReactNode;
+  canAdd: boolean;
+  onAdd: () => void;
+}
+
+function PowerOffTimeline({ ups, stages, status, card, addRow, canAdd, onAdd }: TimelineProps & { ups: UpsLive }) {
+  const inOutage = status?.phase === 'outage';
+  const elapsed = inOutage && status?.outageStart ? (Date.now() - status.outageStart) / 1000 : 0;
+  const rFull = fullRuntimeSec(ups);
+  const startCharge = inOutage && ups.charge !== null ? ups.charge : 100;
+  const ctx: TimelineContext = {
+    rFull,
+    startCharge,
+    elapsed,
+    lowCharge: lowBatteryCharge(ups),
+    batteryEmpty: rFull !== null ? (startCharge / 100) * rFull : null,
+  };
+  const fired = new Set(status?.firedShutdown ?? []);
+
+  // Timeline order: what has run first, then by estimated time, then list position
+  const rows = stages
+    .map((s) => ({ s, eta: fired.has(s.id) ? -1 : s.enabled ? stageEta(s, ctx) : null }))
+    .sort((a, b) => (a.eta ?? Infinity) - (b.eta ?? Infinity) || a.s.position - b.s.position);
+  const nextId = rows.find((r) => r.s.enabled && !fired.has(r.s.id))?.s.id;
+
+  const timeFor = (r: { s: Stage; eta: number | null }) => {
+    if (fired.has(r.s.id)) return 'Ran';
+    if (!r.s.enabled) return 'Off';
+    if (r.eta === null) return '?';
+    return inOutage ? `in ${approx(r.eta)}` : approx(r.eta);
+  };
+  const variantFor = (s: Stage) =>
+    fired.has(s.id) ? 'step-done' : !s.enabled ? 'step-off' : inOutage && s.id === nextId ? 'step-next' : 'step';
+  const warningFor = (r: { s: Stage; eta: number | null }) =>
+    !fired.has(r.s.id) && r.s.enabled && r.eta !== null && ctx.batteryEmpty !== null && r.eta >= ctx.batteryEmpty - 60
+      ? 'Expected after the battery runs out at the current load, so this stage may never run. Use an earlier trigger.'
+      : null;
+
+  const doneRows = rows.filter((r) => fired.has(r.s.id));
+  const pendingRows = rows.filter((r) => !fired.has(r.s.id));
+
+  return (
+    <section className="plan-section">
+      <div className="row between">
+        <div>
+          <h2>When the power goes off</h2>
+          <p className="muted small">
+            Stages run in this order as the battery drains. Each runs once per outage. If the power comes back first,
+            the rest are skipped.
+          </p>
+        </div>
+        {canAdd && (
+          <button className="btn" onClick={onAdd}>
+            Add stage
+          </button>
+        )}
+      </div>
+
+      <ol className="timeline">
+        <TimelineRow time={inOutage ? `${fmtDuration(elapsed * 1000)} ago` : 'Start'} variant="event">
+          <strong>Power goes off</strong>
+          <div className="muted small">
+            The UPS switches to battery.
+            {rFull !== null &&
+              !inOutage &&
+              ` A full battery lasts about ${fmtRuntime(rFull)} at the current load (${fmtNum(ups.load, '%')}).`}
+          </div>
+        </TimelineRow>
+
+        {doneRows.map((r) => (
+          <TimelineRow key={r.s.id} time={timeFor(r)} variant={variantFor(r.s)}>
+            {card(r.s, true)}
+          </TimelineRow>
+        ))}
+
+        {inOutage && (
+          <TimelineRow time="Now" variant="now">
+            <strong>On battery for {fmtDuration(elapsed * 1000)}</strong>
+            <div className="muted small">
+              {fmtNum(ups.charge, '%')} charge, about {fmtRuntime(ups.runtime)} left.
+              {status?.running ? ` Running now: ${status.running}.` : ''}
+            </div>
+          </TimelineRow>
+        )}
+
+        {pendingRows.map((r) => (
+          <TimelineRow key={r.s.id} time={timeFor(r)} variant={variantFor(r.s)}>
+            {card(r.s, false, warningFor(r))}
+          </TimelineRow>
+        ))}
+
+        {addRow}
+
+        {stages.length === 0 && !addRow && (
+          <TimelineRow time="" variant="step-off">
+            <div className="muted small">No stages yet: nothing is shut down. Use Add stage.</div>
+          </TimelineRow>
+        )}
+
+        <TimelineRow time={ctx.batteryEmpty !== null ? (inOutage ? `in ${approx(ctx.batteryEmpty)}` : approx(ctx.batteryEmpty)) : '?'} variant="end">
+          <strong>Battery empty</strong>
+          <div className="muted small">Anything still running loses power.</div>
+        </TimelineRow>
+      </ol>
+      <p className="muted small">
+        Times are estimates from the UPS's current load and runtime{inOutage ? '' : ', starting from a full battery'}.
+        Batteries drain faster near the end, so leave a margin.
+      </p>
+    </section>
+  );
+}
+
+function PowerBackTimeline({ stages, status, card, addRow, canAdd, onAdd }: TimelineProps) {
+  const restoring = status?.phase === 'restoring';
+  const backFor = restoring && status?.powerBackAt ? (Date.now() - status.powerBackAt) / 1000 : 0;
+  const fired = new Set(status?.firedRestore ?? []);
+  const rows = [...stages].sort(
+    (a, b) => a.delaySec - b.delaySec || (a.chargeAbove ?? 0) - (b.chargeAbove ?? 0) || a.position - b.position,
+  );
+
+  const timeFor = (s: Stage) => {
+    if (fired.has(s.id)) return 'Ran';
+    if (!s.enabled) return 'Off';
+    if (restoring) {
+      const left = s.delaySec - backFor;
+      return left > 0 ? `in ${approx(left)}` : s.chargeAbove !== null ? 'Waiting for charge' : 'Due';
+    }
+    return s.delaySec ? `after ${fmtDuration(s.delaySec * 1000)}` : 'Right away';
+  };
+
+  return (
+    <section className="plan-section">
+      <div className="row between">
+        <div>
+          <h2>When the power comes back</h2>
+          <p className="muted small">
+            Bring machines back once the power is stable. Shutdown stages that have not run yet are cancelled.
+          </p>
+        </div>
+        {canAdd && (
+          <button className="btn" onClick={onAdd}>
+            Add stage
+          </button>
+        )}
+      </div>
+
+      <ol className="timeline">
+        <TimelineRow time={restoring ? `${fmtDuration(backFor * 1000)} ago` : 'Start'} variant="event">
+          <strong>Power comes back</strong>
+          <div className="muted small">The UPS is on mains power again and starts recharging.</div>
+        </TimelineRow>
+
+        {rows.map((s) => (
+          <TimelineRow
+            key={s.id}
+            time={timeFor(s)}
+            variant={fired.has(s.id) ? 'step-done' : !s.enabled ? 'step-off' : 'step'}
+          >
+            {card(s, fired.has(s.id))}
+          </TimelineRow>
+        ))}
+
+        {addRow}
+
+        {stages.length === 0 && !addRow && (
+          <TimelineRow time="" variant="step-off">
+            <div className="muted small">No stages yet: nothing is started again automatically. Use Add stage.</div>
+          </TimelineRow>
+        )}
+      </ol>
+    </section>
   );
 }

@@ -141,6 +141,14 @@ describe('PlanEngine', () => {
     expect(ran()).toEqual(['a', 'b']);
   });
 
+  it('runs stages that come due together in timeline order, not list order', async () => {
+    // Listed "wrong way round": the host shutdown first, the VM stop second
+    addStage({ kind: 'shutdown', name: 'shutdown hosts', charge_below: 20 });
+    addStage({ kind: 'shutdown', name: 'stop vms', charge_below: 80 });
+    await at(0, 'on_battery', 10, 300);
+    expect(ran()).toEqual(['stop vms', 'shutdown hosts']);
+  });
+
   it('supports runtime, time-on-battery and low-battery triggers', async () => {
     addStage({ kind: 'shutdown', name: 'runtime', runtime_below_sec: 300 });
     addStage({ kind: 'shutdown', name: 'time', on_battery_sec: 600 });

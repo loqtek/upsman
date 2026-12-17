@@ -117,7 +117,14 @@ export default function UpsDetail() {
           <div className="muted small">
             {ups.driver === 'simulated'
               ? 'Simulated UPS (for testing)'
-              : [ups.manufacturer, ups.model, ups.serialNumber && `S/N ${ups.serialNumber}`].filter(Boolean).join(' · ') ||
+              : [
+                  ups.manufacturer,
+                  ups.model,
+                  ups.serialNumber && `S/N ${ups.serialNumber}`,
+                  ups.config.usbPort && `USB port ${ups.config.usbPort}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') ||
                 'USB UPS'}
           </div>
         </div>

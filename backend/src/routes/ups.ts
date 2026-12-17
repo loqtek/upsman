@@ -7,9 +7,9 @@ import type { NutSupervisor } from '../nut/supervisor.js';
 import type { UpsMonitor } from '../ups/monitor.js';
 import type { Simulator } from '../ups/simulator.js';
 import type { UpsRow } from '../ups/types.js';
-import { scanUsb } from '../usb.js';
+import { scanUsb, USB_PORT_RE } from '../usb.js';
 
-const RESERVED_OPTIONS = new Set(['driver', 'port', 'desc', 'vendorid', 'productid', 'serial', 'bus']);
+const RESERVED_OPTIONS = new Set(['driver', 'port', 'desc', 'vendorid', 'productid', 'serial', 'bus', 'device', 'busport']);
 const OPTION_LINE = /^[A-Za-z_][A-Za-z0-9_.]*(\s*=\s*("[^"\r\n]*"|[^"\r\n]*))?$/;
 
 const hexId = z
@@ -40,6 +40,7 @@ const upsSchema = z
       .trim()
       .regex(/^\d{1,3}$/, 'Bus must be a number, e.g. 001')
       .nullish(),
+    usbPort: z.string().trim().regex(USB_PORT_RE, 'USB port looks like 1-1.3 (see Scan USB)').nullish(),
     extraOptions: z.string().max(2000).default(''),
     enabled: z.boolean().default(true),
   })
@@ -59,9 +60,16 @@ const upsSchema = z
     }
   });
 
-type UpsInput = z.infer<typeof upsSchema>;
+export type UpsInput = z.infer<typeof upsSchema>;
 
 const empty = (s: string | null | undefined) => (s && s.length ? s : null);
+
+/** A USB port pins the unit precisely, so it replaces the older bus-only setting. */
+const usbIdentity = (v: UpsInput) => {
+  if (v.driver !== 'usbhid-ups') return { port: null, bus: null };
+  const port = empty(v.usbPort);
+  return { port, bus: port ? null : empty(v.bus) };
+};
 
 function slugify(db: DB, displayName: string, exceptId?: number): string {
   const base =
@@ -78,17 +86,39 @@ function slugify(db: DB, displayName: string, exceptId?: number): string {
   }
 }
 
-function findDuplicate(db: DB, v: UpsInput, exceptId?: number): UpsRow | undefined {
-  if (v.driver !== 'usbhid-ups') return undefined;
+/**
+ * Refuse a UPS that NUT could not tell apart from one already configured: the
+ * driver would attach to whichever unit it finds first, and the power plan of
+ * one UPS could act on the other's battery. Units with the same vendor, product
+ * and serial must each be pinned to their USB port (or, legacy, distinct buses).
+ */
+export function identityConflict(db: DB, v: UpsInput, exceptId?: number): string | null {
+  if (v.driver !== 'usbhid-ups') return null;
+  const port = empty(v.usbPort);
+  const bus = port ? null : empty(v.bus);
   const rows = db.prepare("SELECT * FROM ups WHERE driver = 'usbhid-ups'").all() as UpsRow[];
-  return rows.find(
-    (r) =>
-      r.id !== exceptId &&
+  for (const r of rows) {
+    if (r.id === exceptId) continue;
+    const sameModel =
       r.vendor_id === (v.vendorId ?? null) &&
-      r.product_id === (empty(v.productId) ?? null) &&
-      r.serial === (empty(v.serial) ?? null) &&
-      r.bus === (empty(v.bus) ?? null),
-  );
+      r.product_id === empty(v.productId) &&
+      r.serial === empty(v.serial);
+    if (!sameModel) continue;
+    if (port && r.usb_port) {
+      if (port === r.usb_port) return `USB port ${port} is already used by "${r.display_name}"`;
+      continue; // identical units in different ports: fine
+    }
+    if (!port && !r.usb_port) {
+      if (bus && r.bus && bus !== r.bus) continue; // legacy: distinct buses
+      if (!bus && !r.bus) return `This UPS is already added as "${r.display_name}"`;
+    }
+    return (
+      `"${r.display_name}" reports the same vendor, product and serial number, so the two can only be told apart ` +
+      `by the USB port each is plugged into. Set the USB port on both (Scan USB → Use this fills it in), ` +
+      `starting with "${r.display_name}".`
+    );
+  }
+  return null;
 }
 
 const RANGES: Record<string, number> = {
@@ -118,13 +148,14 @@ export function registerUpsRoutes(
 
   app.post('/api/ups', async (req, reply) => {
     const v = upsSchema.parse(req.body);
-    const dup = findDuplicate(db, v);
-    if (dup) return reply.code(400).send({ error: `This UPS is already added as "${dup.display_name}"` });
+    const conflict = identityConflict(db, v);
+    if (conflict) return reply.code(400).send({ error: conflict });
     const name = slugify(db, v.displayName);
+    const usb = usbIdentity(v);
     const info = db
       .prepare(
-        `INSERT INTO ups (name, display_name, driver, vendor_id, product_id, serial, bus, extra_options, enabled, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ups (name, display_name, driver, vendor_id, product_id, serial, bus, usb_port, extra_options, enabled, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         name,
@@ -133,7 +164,8 @@ export function registerUpsRoutes(
         empty(v.vendorId),
         empty(v.productId),
         empty(v.serial),
-        empty(v.bus),
+        usb.bus,
+        usb.port,
         v.extraOptions.trim(),
         v.enabled ? 1 : 0,
         Date.now(),
@@ -149,12 +181,13 @@ export function registerUpsRoutes(
     const row = getRow(id);
     if (!row) return reply.code(404).send({ error: 'UPS not found' });
     const v = upsSchema.parse(req.body);
-    const dup = findDuplicate(db, v, id);
-    if (dup) return reply.code(400).send({ error: `This UPS is already added as "${dup.display_name}"` });
+    const conflict = identityConflict(db, v, id);
+    if (conflict) return reply.code(400).send({ error: conflict });
     const name = v.displayName === row.display_name ? row.name : slugify(db, v.displayName, id);
+    const usb = usbIdentity(v);
     db.prepare(
       `UPDATE ups SET name = ?, display_name = ?, driver = ?, vendor_id = ?, product_id = ?, serial = ?, bus = ?,
-       extra_options = ?, enabled = ? WHERE id = ?`,
+       usb_port = ?, extra_options = ?, enabled = ? WHERE id = ?`,
     ).run(
       name,
       v.displayName,
@@ -162,7 +195,8 @@ export function registerUpsRoutes(
       empty(v.vendorId),
       empty(v.productId),
       empty(v.serial),
-      empty(v.bus),
+      usb.bus,
+      usb.port,
       v.extraOptions.trim(),
       v.enabled ? 1 : 0,
       id,
@@ -247,7 +281,7 @@ export function registerUpsRoutes(
           r.vendor_id === d.vendorId &&
           (!r.product_id || r.product_id === d.productId) &&
           (!r.serial || r.serial === d.serial) &&
-          (!r.bus || r.bus === d.bus),
+          (r.usb_port ? r.usb_port === d.port : !r.bus || r.bus === d.bus),
       );
       return { ...d, addedAs: match ? { id: match.id, displayName: match.display_name } : null };
     });

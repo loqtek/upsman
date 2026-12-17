@@ -11,9 +11,14 @@ const EMPTY: UpsInput = {
   productId: '',
   serial: '',
   bus: '',
+  usbPort: '',
   extraOptions: '',
   enabled: true,
 };
+
+/** Devices that cannot be told apart by vendor, product and serial number. */
+const sameIdentity = (a: UsbDevice, b: UsbDevice) =>
+  a.vendorId === b.vendorId && a.productId === b.productId && (a.serial ?? '') === (b.serial ?? '');
 
 export default function UpsForm() {
   const params = useParams();
@@ -46,6 +51,7 @@ export default function UpsForm() {
         productId: u.config.productId ?? '',
         serial: u.config.serial ?? '',
         bus: u.config.bus ?? '',
+        usbPort: u.config.usbPort ?? '',
         extraOptions: u.config.extraOptions,
         enabled: u.enabled,
       });
@@ -70,11 +76,12 @@ export default function UpsForm() {
     }
   };
 
+  const hasTwin = (d: UsbDevice) => (devices ?? []).some((o) => o !== d && sameIdentity(o, d));
+  const anyTwins = (devices ?? []).some(hasTwin);
+
   const pickDevice = (d: UsbDevice) => {
-    // Two identical units without distinct serials need the bus to be told apart
-    const twins = (devices ?? []).filter(
-      (o) => o !== d && o.vendorId === d.vendorId && o.productId === d.productId && o.serial === d.serial,
-    );
+    // Identical units can only be told apart by the physical port they are plugged into
+    const twin = hasTwin(d);
     setForm((f) => ({
       ...f,
       driver: 'usbhid-ups',
@@ -82,22 +89,24 @@ export default function UpsForm() {
       vendorId: d.vendorId,
       productId: d.productId,
       serial: d.serial ?? '',
-      bus: twins.length ? d.bus : '',
+      usbPort: twin ? d.port : '',
+      bus: '',
     }));
-    if (twins.length) setShowAdvanced(true);
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
+    const usb = form.driver === 'usbhid-ups';
     const body = {
       ...form,
-      vendorId: form.driver === 'usbhid-ups' ? form.vendorId || null : null,
-      productId: form.driver === 'usbhid-ups' ? form.productId || null : null,
+      vendorId: usb ? form.vendorId || null : null,
+      productId: usb ? form.productId || null : null,
       serial: form.serial || null,
-      bus: form.driver === 'usbhid-ups' ? form.bus || null : null,
-      extraOptions: form.driver === 'usbhid-ups' ? form.extraOptions : '',
+      usbPort: usb ? form.usbPort?.trim() || null : null,
+      bus: usb && !form.usbPort?.trim() ? form.bus || null : null,
+      extraOptions: usb ? form.extraOptions : '',
     };
     try {
       const saved = editId
@@ -111,8 +120,9 @@ export default function UpsForm() {
     }
   };
 
-  if (!loaded) return <div className="page muted">{error || 'Loadingâ€¦'}</div>;
+  if (!loaded) return <div className="page muted">{error || 'Loading…'}</div>;
   const usb = form.driver === 'usbhid-ups';
+  const showPortField = !!form.usbPort || anyTwins;
 
   return (
     <div className="page narrow">
@@ -135,7 +145,7 @@ export default function UpsForm() {
               <p className="muted small">Scans the USB devices passed into the container.</p>
             </div>
             <button type="button" className="btn" onClick={scan} disabled={scanning}>
-              {scanning ? 'Scanningâ€¦' : 'Scan USB'}
+              {scanning ? 'Scanning…' : 'Scan USB'}
             </button>
           </div>
           {devices && devices.length === 0 && (
@@ -144,14 +154,22 @@ export default function UpsForm() {
               the host, <code>./scripts/find-ups.sh</code> shows what the system sees.
             </div>
           )}
+          {anyTwins && (
+            <div className="alert info">
+              <strong>Identical units found.</strong> Some UPS units report the same model and serial number, so upsman
+              tells them apart by the <strong>USB port</strong> each one is plugged into. Add each one with{' '}
+              <em>Use this</em> and keep its cable in that port. Not sure which is which? After adding both, unplug one
+              USB cable for a moment: the unit that shows <em>No connection</em> is the one in that port.
+            </div>
+          )}
           {devices && devices.length > 0 && (
             <div className="device-list">
               {devices.map((d) => (
-                <div key={`${d.bus}-${d.device}`} className="device">
+                <div key={d.port} className="device">
                   <div className="truncate">
                     <strong>{[d.manufacturer, d.product].filter(Boolean).join(' ') || 'Unknown device'}</strong>
                     <div className="muted small mono">
-                      {d.vendorId}:{d.productId} Â· bus {d.bus} Â· S/N {d.serial ?? '(none)'}
+                      {d.vendorId}:{d.productId} · S/N {d.serial ?? '(none)'} · USB port {d.port}
                     </div>
                   </div>
                   {d.addedAs && d.addedAs.id !== editId ? (
@@ -222,27 +240,55 @@ export default function UpsForm() {
                 placeholder="Leave empty if the UPS reports none"
                 maxLength={64}
               />
-              <span className="hint">Needed to tell two units of the same model apart.</span>
             </label>
+
+            {showPortField && (
+              <label>
+                USB port
+                <input
+                  className="mono"
+                  value={form.usbPort ?? ''}
+                  onChange={(e) => set('usbPort', e.target.value)}
+                  placeholder="e.g. 1-1.3 (from Scan USB)"
+                  maxLength={32}
+                />
+                <span className="hint">
+                  Used to tell identical units apart. If you move this UPS's cable to another port, update this field
+                  (Scan USB shows the new port).
+                </span>
+              </label>
+            )}
 
             <button type="button" className="btn ghost small align-start" onClick={() => setShowAdvanced((v) => !v)}>
               {showAdvanced ? 'Hide' : 'Show'} advanced options
             </button>
             {showAdvanced && (
               <>
-                <label>
-                  USB bus
-                  <input
-                    className="mono"
-                    value={form.bus ?? ''}
-                    onChange={(e) => set('bus', e.target.value)}
-                    placeholder="e.g. 001"
-                    maxLength={3}
-                  />
-                  <span className="hint">
-                    Only for identical units with the same serial: plug them into different USB buses and set each bus.
-                  </span>
-                </label>
+                {!showPortField && (
+                  <label>
+                    USB port
+                    <input
+                      className="mono"
+                      value={form.usbPort ?? ''}
+                      onChange={(e) => set('usbPort', e.target.value)}
+                      placeholder="e.g. 1-1.3 (from Scan USB)"
+                      maxLength={32}
+                    />
+                    <span className="hint">Only needed for identical units that report the same serial number.</span>
+                  </label>
+                )}
+                {form.bus && !form.usbPort && (
+                  <label>
+                    USB bus (older setting)
+                    <input
+                      className="mono"
+                      value={form.bus ?? ''}
+                      onChange={(e) => set('bus', e.target.value)}
+                      maxLength={3}
+                    />
+                    <span className="hint">Replaced by USB port, which also works when both units share one bus.</span>
+                  </label>
+                )}
                 <label>
                   Extra NUT driver options
                   <textarea
@@ -266,7 +312,7 @@ export default function UpsForm() {
         {error && <div className="alert error">{error}</div>}
         <div className="row gap">
           <button className="btn primary" disabled={busy}>
-            {busy ? 'Savingâ€¦' : editId ? 'Save changes' : 'Add UPS'}
+            {busy ? 'Saving…' : editId ? 'Save changes' : 'Add UPS'}
           </button>
           <Link to={editId ? `/ups/${editId}` : '/'} className="btn ghost">
             Cancel

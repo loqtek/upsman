@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 
+# Debian 13 (trixie): NUT 2.8.1. Needed for identical UPS units: NUT 2.8.0 accepts
+# the usbhid-ups `device=` option but never fills in the device number, so two units
+# with the same vendor/product/serial could not be told apart.
+
 # ---------- build stage ----------
-FROM node:22-bookworm-slim AS build
+FROM node:22-trixie-slim AS build
 # Toolchain in case better-sqlite3 has no prebuilt binary for this arch
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 make g++ \
@@ -16,7 +20,7 @@ COPY frontend frontend
 RUN npm run build && npm prune --omit=dev
 
 # ---------- runtime stage ----------
-FROM node:22-bookworm-slim
+FROM node:22-trixie-slim
 # nut-server: usbhid-ups driver, upsdrvctl, upsd (run inside the container only)
 # usbutils: lsusb for troubleshooting
 # openssh-client, wakeonlan, curl, ping, netcat: tools for user shutdown/restore scripts

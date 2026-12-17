@@ -361,6 +361,10 @@ label.check {
   border-color: color-mix(in srgb, var(--warn) 50%, transparent);
   background: color-mix(in srgb, var(--warn) 10%, transparent);
 }
+.alert.info {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
 .alert.ok {
   border-color: color-mix(in srgb, var(--good) 50%, transparent);
   background: color-mix(in srgb, var(--good) 10%, transparent);

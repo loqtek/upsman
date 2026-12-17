@@ -77,9 +77,19 @@ reboots, so upsman never pins a node. Each UPS is matched by **vendor ID, produc
 serial number** instead. `scripts/find-ups.sh` lists what the host sees and prints the
 alternative per-device `devices:` lines if you prefer those.
 
-**Two identical UPS units** (e.g. two CyberPower of the same model): they are told apart by
-serial number. If both report the same (or no) serial, `find-ups.sh` warns you; plug them
-into different USB buses and set **USB bus** under *Advanced options* for each.
+**Listing each UPS explicitly (`devices:`)** is option B in `docker-compose.yml`:
+`find-ups.sh` prints one ready-to-paste line per UPS it found. Those paths contain the
+device number, which changes on replug and often on reboot, so after either you must re-run
+the script and update the lines. Option A (the whole bus) needs no upkeep and is the default.
+
+**Two identical UPS units** (e.g. two CyberPower of the same model, often reporting the
+same serial number): upsman tells them apart by the **USB port** each is plugged into
+(`1-1.2`, `1-1.3`, …; the USB PORT column of `find-ups.sh`). **Scan USB → Use this** fills
+the port in automatically when it sees identical units. Each time the driver starts, upsman
+looks up which device is in that port right now, so replugging or rebooting is fine as long
+as each cable goes back into the same port. If a port is empty, that UPS shows *No
+connection*. It never falls back to the other unit, so one UPS's power plan can't act on the
+other's battery.
 
 If USB access still fails, `privileged: true` (commented in the compose file) is the
 blunt fallback.

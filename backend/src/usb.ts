@@ -26,7 +26,36 @@ export interface UsbDevice {
   serial: string | null;
   bus: string;
   device: string;
+  /** Physical port path as Linux names it, e.g. "1-1.3". Stable while the cable stays in that port. */
+  port: string;
   likelyUps: boolean;
+}
+
+/** Where a device is right now: bus and device number (the latter changes on every replug). */
+export interface UsbLocation {
+  bus: number;
+  device: number;
+  vendorId: string | null;
+}
+
+/** USB port paths as sysfs names them: "<bus>-<port>[.<port>...]" */
+export const USB_PORT_RE = /^\d{1,3}-\d{1,3}(\.\d{1,3}){0,6}$/;
+
+/**
+ * Current bus and device number of whatever is plugged into a physical USB port,
+ * or null if the port is empty. When `vendorId` is given, a device from another
+ * vendor in that port counts as empty, so a UPS is never confused with, say, a
+ * keyboard that was plugged into its port.
+ */
+export function resolveUsbPort(sysDir: string, port: string, vendorId?: string | null): UsbLocation | null {
+  if (!USB_PORT_RE.test(port)) return null;
+  const dir = path.join(sysDir, port);
+  const bus = Number(attr(dir, 'busnum'));
+  const device = Number(attr(dir, 'devnum'));
+  if (!bus || !device) return null;
+  const vid = attr(dir, 'idVendor');
+  if (vendorId && vid && vid.toLowerCase() !== vendorId.toLowerCase()) return null;
+  return { bus, device, vendorId: vid };
 }
 
 const attr = (dir: string, name: string): string | null => {
@@ -73,8 +102,9 @@ export function scanUsb(sysDir: string, includeAll = false): UsbDevice[] {
       serial: attr(dir, 'serial'),
       bus: (attr(dir, 'busnum') ?? '0').padStart(3, '0'),
       device: (attr(dir, 'devnum') ?? '0').padStart(3, '0'),
+      port: name,
       likelyUps,
     });
   }
-  return out.sort((a, b) => a.bus.localeCompare(b.bus) || a.device.localeCompare(b.device));
+  return out.sort((a, b) => a.port.localeCompare(b.port, undefined, { numeric: true }));
 }

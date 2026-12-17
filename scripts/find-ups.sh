@@ -29,8 +29,10 @@ declare -A UPS_VENDORS=(
   [1cb0]="Legrand"
 )
 
-if [ ! -d /sys/bus/usb/devices ]; then
-  echo "error: /sys/bus/usb/devices not found - run this on the Linux host that the UPS is plugged into." >&2
+SYSFS_USB="${SYSFS_USB:-/sys/bus/usb/devices}"   # overridable for testing
+
+if [ ! -d "$SYSFS_USB" ]; then
+  echo "error: $SYSFS_USB not found - run this on the Linux host that the UPS is plugged into." >&2
   exit 1
 fi
 
@@ -48,11 +50,12 @@ has_hid_interface() {
 found=0
 declare -a SERIALS=()
 declare -a NODES=()
+declare -a PORTS=()
 
-printf "\n%-6s %-10s %-22s %-28s %-20s %s\n" "BUS" "VID:PID" "MANUFACTURER" "PRODUCT" "SERIAL" "DEVICE NODE"
-printf "%s\n" "-----------------------------------------------------------------------------------------------------------------------"
+printf "\n%-10s %-10s %-22s %-28s %-20s %s\n" "USB PORT" "VID:PID" "MANUFACTURER" "PRODUCT" "SERIAL" "DEVICE NODE"
+printf "%s\n" "---------------------------------------------------------------------------------------------------------------------------"
 
-for dev in /sys/bus/usb/devices/*; do
+for dev in "$SYSFS_USB"/*; do
   [ -r "$dev/idVendor" ] || continue
   # skip interfaces (they contain ':')
   case "$(basename "$dev")" in *:*) continue ;; esac
@@ -80,10 +83,10 @@ for dev in /sys/bus/usb/devices/*; do
   [ -z "$mfr" ] && mfr="${UPS_VENDORS[$vid]:-?}"
   node=$(printf "/dev/bus/usb/%03d/%03d" "$busnum" "$devnum")
   marker=""
-  [ $likely -eq 1 ] && marker=" <- UPS" && found=$((found + 1)) && SERIALS+=("$vid:$pid:$serial") && NODES+=("$node")
+  [ $likely -eq 1 ] && marker=" <- UPS" && found=$((found + 1)) && SERIALS+=("$vid:$pid:$serial") && NODES+=("$node") && PORTS+=("$(basename "$dev")")
 
-  printf "%-6s %-10s %-22.22s %-28.28s %-20.20s %s%s\n" \
-    "$(printf %03d "$busnum")" "$vid:$pid" "$mfr" "${prod:-?}" "${serial:-(none)}" "$node" "$marker"
+  printf "%-10s %-10s %-22.22s %-28.28s %-20.20s %s%s\n" \
+    "$(basename "$dev")" "$vid:$pid" "$mfr" "${prod:-?}" "${serial:-(none)}" "$node" "$marker"
 done
 
 echo
@@ -99,31 +102,39 @@ echo "Found $found UPS device(s)."
 dupes=$(printf "%s\n" "${SERIALS[@]}" | sort | uniq -d)
 if [ -n "$dupes" ]; then
   echo
-  echo "WARNING: two or more UPS units report the same vendor/product/serial:"
+  echo "NOTE: two or more UPS units report the same vendor/product/serial:"
   echo "$dupes" | sed 's/^/  /'
-  echo "  upsman cannot tell them apart by serial. When adding them in the UI,"
-  echo "  set the 'USB bus' field for each one and plug them into different USB buses."
+  echo "  upsman tells identical units apart by the USB PORT each is plugged into."
+  echo "  In the UI use Add UPS -> Scan USB -> 'Use this' for each one; the port is"
+  echo "  filled in automatically. Keep each UPS's cable in the same port afterwards."
 fi
 
 cat <<EOF
 
 ---------------------------------------------------------------------------
-docker-compose.yml settings (already in the repo's compose file):
+docker-compose.yml, option A (default, already set in the repo's file):
 
     volumes:
       - /dev/bus/usb:/dev/bus/usb
     device_cgroup_rules:
       - "c 189:* rmw"
 
-This passes the whole USB bus, so the UPS keeps working when its device node
-(e.g. ${NODES[0]}) changes after a replug or reboot. In the upsman UI use
-"Detect USB UPS" to add each unit; it matches by vendor/product/serial.
+Passes the whole USB bus, so every UPS above keeps working when its device
+node (e.g. ${NODES[0]}) changes after a replug or reboot.
 
-If you prefer to pass only specific device nodes instead (breaks on replug):
+docker-compose.yml, option B: list each UPS explicitly. Remove the two
+option A blocks and paste this under the upsman service:
 
     devices:
 EOF
-for n in "${NODES[@]}"; do
-  echo "      - $n:$n"
+for i in "${!NODES[@]}"; do
+  printf "      - %s:%s   # UPS in USB port %s\n" "${NODES[$i]}" "${NODES[$i]}" "${PORTS[$i]}"
 done
-echo "---------------------------------------------------------------------------"
+cat <<EOF
+
+  Option B breaks when a device number changes (replug, and often reboot):
+  re-run this script, update the lines and run 'docker compose up -d'.
+
+Then in the upsman UI: Add UPS -> Scan USB -> 'Use this' for each UPS.
+---------------------------------------------------------------------------
+EOF

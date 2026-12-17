@@ -118,6 +118,7 @@ export class UpsMonitor extends EventEmitter {
       productId: r.product_id,
       serial: r.serial,
       bus: r.bus,
+      usbPort: r.usb_port,
       extraOptions: r.extra_options,
     };
     if (prev) {

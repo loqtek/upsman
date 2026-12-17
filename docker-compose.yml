@@ -19,13 +19,32 @@ services:
       TZ: "UTC"
     volumes:
       - ./data:/data
-      # USB passthrough: run ./scripts/find-ups.sh on the host to confirm your
-      # UPS is visible. The whole USB bus is mounted so the UPS keeps working
-      # after a replug or reboot (its /dev/bus/usb/BBB/DDD path changes).
+      # ---------------------------------------------------------------------
+      # USB passthrough, option A (default, recommended): the whole USB bus.
+      # Every UPS found by ./scripts/find-ups.sh is reachable, including after a
+      # replug or a host reboot. upsman tells the units apart itself (vendor,
+      # product, serial, and the USB port for identical units).
       - /dev/bus/usb:/dev/bus/usb
     device_cgroup_rules:
       # 189 = USB device character major number
       - "c 189:* rmw"
-    # If USB access still fails on your host, comment out the two blocks above
-    # and use this instead (less isolated):
+
+    # ---------------------------------------------------------------------
+    # USB passthrough, option B: list each UPS explicitly.
+    # To use it: comment out the /dev/bus/usb volume line and the
+    # device_cgroup_rules block above, run ./scripts/find-ups.sh, and paste the
+    # "devices:" lines it prints here (one line per UPS it found), e.g.:
+    #
+    # devices:
+    #   - /dev/bus/usb/001/004:/dev/bus/usb/001/004   # UPS in USB port 1-1.2
+    #   - /dev/bus/usb/001/005:/dev/bus/usb/001/005   # UPS in USB port 1-1.3
+    #
+    # CAUTION: these paths contain the device number, which Linux changes when a
+    # UPS is replugged and often after a reboot. After either, re-run
+    # find-ups.sh, update these lines and `docker compose up -d`, or upsman
+    # loses the UPS. That includes the reboot after a power cut, which is why
+    # option A is the default.
+
+    # If USB access still fails on your host, use this instead of A or B
+    # (less isolated):
     # privileged: true

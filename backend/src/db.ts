@@ -109,6 +109,9 @@ const migrations: string[] = [
   );
   CREATE INDEX script_runs_started ON script_runs(started_at);
   `,
+  /* v3: identify identical UPS units by the physical USB port they are plugged into */ `
+  ALTER TABLE ups ADD COLUMN usb_port TEXT;
+  `,
 ];
 
 export function openDb(file: string): DB {

@@ -12,6 +12,7 @@ export interface UpsLive {
     productId: string | null;
     serial: string | null;
     bus: string | null;
+    usbPort: string | null;
     extraOptions: string;
   };
   state: UpsState;
@@ -161,6 +162,8 @@ export interface UsbDevice {
   serial: string | null;
   bus: string;
   device: string;
+  /** Physical USB port path, e.g. "1-1.3" */
+  port: string;
   likelyUps: boolean;
   addedAs: { id: number; displayName: string } | null;
 }
@@ -172,6 +175,7 @@ export interface UpsInput {
   productId: string | null;
   serial: string | null;
   bus: string | null;
+  usbPort: string | null;
   extraOptions: string;
   enabled: boolean;
 }

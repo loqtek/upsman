@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppLog } from '../log.js';
 import type { UpsRow } from '../ups/types.js';
+import type { UsbLocation } from '../usb.js';
 
 const exists = (p: string) => {
   try {
@@ -39,13 +40,43 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<RunResult
 
 const quote = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-/** One `[name]` section of ups.conf for a USB UPS handled by usbhid-ups. */
-export function upsConfSection(u: UpsRow): string {
+/** Looks up where a physical USB port's device currently is (bus and device number). */
+export type PortResolver = (port: string, vendorId: string | null) => UsbLocation | null;
+
+/** Regex for NUT that matches a number however it is zero-padded, and nothing else. */
+const exactNumber = (n: number) => quote(`^0*${n}$`);
+
+/**
+ * One `[name]` section of ups.conf for a USB UPS handled by usbhid-ups.
+ *
+ * Identical UPS units (same vendor, product and serial) are told apart by the
+ * physical USB port they are plugged into (sysfs path like "1-1.3"). NUT's own
+ * `busport` option only sees the port number on the nearest hub, which is
+ * ambiguous behind hubs, so the full port path is translated here to the current
+ * bus and device number (both "%03d" in NUT 2.8.1+, matched as whole strings).
+ * The device number changes on every replug or reboot, so this runs each time
+ * the driver is (re)started.
+ */
+export function upsConfSection(u: UpsRow, resolvePort?: PortResolver): string {
   const lines = [`[${u.name}]`, `  driver = usbhid-ups`, `  port = auto`, `  desc = ${quote(u.display_name)}`];
   if (u.vendor_id) lines.push(`  vendorid = ${u.vendor_id}`);
   if (u.product_id) lines.push(`  productid = ${u.product_id}`);
   if (u.serial) lines.push(`  serial = ${quote(u.serial)}`);
-  if (u.bus) lines.push(`  bus = ${quote(u.bus)}`);
+  if (u.usb_port) {
+    const loc = resolvePort?.(u.usb_port, u.vendor_id) ?? null;
+    if (loc) {
+      lines.push(`  # USB port ${u.usb_port}`);
+      lines.push(`  bus = ${exactNumber(loc.bus)}`);
+      lines.push(`  device = ${exactNumber(loc.device)}`);
+    } else {
+      // Nothing (or a different device) in that port: match nothing, so the driver
+      // can never attach to an identical UPS plugged in elsewhere.
+      lines.push(`  # USB port ${u.usb_port}: no matching device plugged in`);
+      lines.push(`  device = "^port-${u.usb_port.replace(/[^0-9.-]/g, '')}-empty$"`);
+    }
+  } else if (u.bus) {
+    lines.push(`  bus = ${quote(u.bus)}`);
+  }
   for (const raw of u.extra_options.split('\n')) {
     const line = raw.trim();
     if (line && !line.startsWith('#')) lines.push(`  ${line}`);
@@ -69,11 +100,31 @@ export class NutSupervisor {
   private graceUntil = new Map<string, number>();
   private busy: Promise<void> = Promise.resolve();
   private pending = 0;
+  /** Last applied rows, to regenerate a section when a port-matched UPS moved to a new device number. */
+  private rows = new Map<string, UpsRow>();
 
   constructor(
     private log: AppLog,
-    private opts: { port: number; confDir: string; stateDir: string },
+    private opts: { port: number; confDir: string; stateDir: string; resolvePort?: PortResolver },
   ) {}
+
+  private section(u: UpsRow): string {
+    return upsConfSection(u, this.opts.resolvePort);
+  }
+
+  /**
+   * Before (re)starting a driver: if its UPS is matched by USB port and the
+   * device behind that port changed (replug, reboot), rewrite ups.conf.
+   */
+  private refreshSection(name: string) {
+    const row = this.rows.get(name);
+    if (!row?.usb_port) return;
+    const next = this.section(row);
+    if (next === this.sections.get(name)) return;
+    this.sections.set(name, next);
+    this.writeConfig(this.sections);
+    this.log.info('nut', `${row.display_name}: USB port ${row.usb_port} now holds a different device number; driver config updated`, row.id);
+  }
 
   init() {
     this.upsdrvctl = findBinary('upsdrvctl');
@@ -129,13 +180,20 @@ export class NutSupervisor {
     return this.serial(async () => {
       if (!this.available) return;
       const wanted = new Map<string, string>();
-      for (const u of all) if (u.enabled && u.driver === 'usbhid-ups') wanted.set(u.name, upsConfSection(u));
+      this.rows.clear();
+      for (const u of all) {
+        if (u.enabled && u.driver === 'usbhid-ups') {
+          wanted.set(u.name, this.section(u));
+          this.rows.set(u.name, u);
+        }
+      }
 
       const stop = [...this.sections.keys()].filter((n) => wanted.get(n) !== this.sections.get(n));
       const start = [...wanted.keys()].filter((n) => wanted.get(n) !== this.sections.get(n));
 
       for (const name of start) this.backoff.delete(name);
-      for (const name of stop) await this.driverCmd('stop', name);
+      // quiet: a driver that never started (e.g. UPS unplugged) has nothing to stop
+      for (const name of stop) await this.driverCmd('stop', name, true);
       this.writeConfig(wanted);
       this.sections = wanted;
 
@@ -164,6 +222,7 @@ export class NutSupervisor {
           `Restarting NUT driver for ${name} (${code}); next retry in ${Math.round((b.next - Date.now()) / 60_000)} min if it keeps failing`,
         );
         await this.driverCmd('stop', name, true);
+        this.refreshSection(name);
         await this.driverCmd('start', name);
         if (code === 'UNKNOWN-UPS') await this.ensureUpsd(true);
       }
@@ -174,6 +233,7 @@ export class NutSupervisor {
     return this.serial(async () => {
       if (!this.available || !this.sections.has(name)) return false;
       await this.driverCmd('stop', name, true);
+      this.refreshSection(name);
       return this.driverCmd('start', name);
     });
   }
@@ -249,4 +309,16 @@ export class NutSupervisor {
   }
 }
 
-const lastLines = (s: string, n = 3) => s.split('\n').filter(Boolean).slice(-n).join(' | ') || 'no output';
+/**
+ * The useful tail of NUT's output. NUT 2.8.1 adds systemd-notification chatter
+ * ("upsnotify: ...") and version banners that would otherwise push the real
+ * reason (e.g. "No matching HID UPS found") out of the summary.
+ */
+const NOISE = /^(upsnotify:|Network UPS Tools\b|USB communication driver\b|Using subdriver:|\s*$)/;
+const lastLines = (s: string, n = 3) =>
+  s
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !NOISE.test(l))
+    .slice(-n)
+    .join(' | ') || 'no output';

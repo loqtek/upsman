@@ -21,6 +21,7 @@ import { registerUpsRoutes } from './routes/ups.js';
 import { SettingsStore } from './settings.js';
 import { UpsMonitor } from './ups/monitor.js';
 import { Simulator } from './ups/simulator.js';
+import { resolveUsbPort } from './usb.js';
 
 async function main() {
   fs.mkdirSync(config.dataDir, { recursive: true });
@@ -34,6 +35,7 @@ async function main() {
     port: config.nutPort,
     confDir: config.nutConfDir,
     stateDir: config.nutStateDir,
+    resolvePort: (port, vendorId) => resolveUsbPort(config.sysUsbDir, port, vendorId),
   });
 
   log.info('system', `upsman ${config.version} starting`);

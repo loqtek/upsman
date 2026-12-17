@@ -9,6 +9,8 @@ export interface UpsRow {
   product_id: string | null;
   serial: string | null;
   bus: string | null;
+  /** Physical USB port path (e.g. "1-1.3"); set for identical units that share vendor/product/serial */
+  usb_port: string | null;
   extra_options: string;
   enabled: number;
   created_at: number;
@@ -28,6 +30,7 @@ export interface UpsLive {
     productId: string | null;
     serial: string | null;
     bus: string | null;
+    usbPort: string | null;
     extraOptions: string;
   };
   state: UpsState;
